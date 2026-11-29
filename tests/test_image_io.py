@@ -599,3 +599,105 @@ def test_low_bit_gray_key_matching_no_pixel_keeps_mask(bit_depth):
 ])
 def test_single_column_csv_keeps_csv_quoting(text, expected):
     np.testing.assert_array_equal(parse_csv_matrix(text), expected)
+
+
+# ------------- Mask/trimap tham chiếu dùng chung cho giao diện và scripts -------------
+
+def test_trimap_8bit_keeps_three_labels():
+    pixels = np.array([[0, 128, 255], [255, 128, 0]], np.uint8)
+    np.testing.assert_array_equal(image_io.load_trimap_bytes(to_png_bytes(pixels), "gt.png"), pixels)
+
+
+@pytest.mark.parametrize("pixels", [[[0, 127, 255]], [[0, 1, 255]], [[0, 0, 0, 64]]])
+def test_trimap_rejects_labels_outside_0_128_255(pixels):
+    with pytest.raises(InputError, match="Trimap"):
+        image_io.load_trimap_bytes(to_png_bytes(np.array(pixels, np.uint8)), "gt.png")
+
+
+def test_trimap_16bit_gray_is_read_at_native_depth():
+    # convert("L") của Pillow clip ảnh 16 bit (32896 -> 255): vùng biên bị nhận nhầm là đối tượng.
+    ok = Image.fromarray(np.array([[0, 128 * 257, 65535]], np.uint16))
+    np.testing.assert_array_equal(image_io.load_trimap_bytes(encode(ok, "PNG"), "gt16.png"), [[0, 128, 255]])
+    bad = Image.fromarray(np.array([[0, 32768, 65535]], np.uint16))
+    with pytest.raises(InputError, match="Trimap"):
+        image_io.load_trimap_bytes(encode(bad, "PNG"), "gt16.png")
+
+
+def test_trimap_16bit_rgb_checks_low_bytes_and_equal_channels():
+    gray = np.array([[[0, 0, 0], [32896, 32896, 32896], [65535, 65535, 65535]]])
+    np.testing.assert_array_equal(image_io.load_trimap_bytes(_png16(gray, 2), "gt16.png"), [[0, 128, 255]])
+    tinted = np.array([[[0, 0, 0], [32896, 32896, 32897]]])
+    with pytest.raises(InputError, match="ba kênh màu bằng nhau"):
+        image_io.load_trimap_bytes(_png16(tinted, 2), "gt16.png")
+
+
+@pytest.mark.parametrize("data", _transparent_masks(), ids=["rgba", "la", "palette_trns", "gray_trns", "gray16_trns"])
+def test_trimap_with_transparency_is_rejected(data):
+    with pytest.raises(InputError, match="trong suốt"):
+        image_io.load_trimap_bytes(data, "gt.png")
+
+
+def test_trimap_applies_exif_orientation():
+    pixels = np.array([[0, 128, 255], [255, 255, 255]], np.uint8)
+    img = Image.fromarray(pixels)
+    exif = img.getexif()
+    exif[0x0112] = 6  # hiển thị: xoay 90 độ theo chiều kim đồng hồ
+    out = image_io.load_trimap_bytes(encode(img, "PNG", exif=exif.tobytes()), "gt.png")
+    np.testing.assert_array_equal(out, np.rot90(pixels, -1))
+
+
+@pytest.mark.parametrize("data,name,match", [
+    (encode(Image.fromarray(np.zeros((4, 4), np.uint8)), "JPEG"), "gt.png", "PNG/BMP"),
+    (b"0,128\n255,0\n", "gt.csv", "không được hỗ trợ"),
+])
+def test_trimap_accepts_only_png_or_bmp_content(data, name, match):
+    with pytest.raises(InputError, match=match):
+        image_io.load_trimap_bytes(data, name)
+
+
+def test_reference_path_loaders_close_file_and_enforce_size_limit(tmp_path, monkeypatch):
+    trimap = tmp_path / "trimap.png"
+    trimap.write_bytes(to_png_bytes(np.array([[0, 128, 255]], np.uint8)))
+    mask = tmp_path / "mask.png"
+    mask.write_bytes(to_png_bytes(np.array([[0, 255]], np.uint8)))
+    np.testing.assert_array_equal(image_io.load_trimap_path(trimap), [[0, 128, 255]])
+    np.testing.assert_array_equal(image_io.load_mask_path(mask), [[0, 255]])
+    with pytest.raises(InputError, match="nhị phân"):
+        image_io.load_mask_path(trimap)  # mặc định strict: 128 không phải nhãn nhị phân
+    trimap.unlink()  # Windows không xoá được tệp còn handle mở
+    mask.unlink()
+    big = tmp_path / "big.png"
+    big.write_bytes(to_png_bytes(np.zeros((64, 64), np.uint8)))
+    monkeypatch.setattr(image_io, "MAX_FILE_BYTES", 16)
+    with pytest.raises(InputError, match="quá lớn"):
+        image_io.load_trimap_path(big)
+
+
+def test_fit_trimap_keeps_labels_and_checks_size():
+    from src.processing.pipeline import fit_trimap, prepare_input
+
+    prepared = prepare_input(load_image_bytes(to_png_bytes(np.zeros((4, 8), np.uint8)), "a.png"), 4)
+    trimap = np.repeat(np.array([[0, 0, 128, 128, 255, 255, 0, 0]], np.uint8), 4, axis=0)
+    fitted = fit_trimap(trimap, prepared)
+    np.testing.assert_array_equal(fitted, np.repeat(np.array([[0, 128, 255, 0]], np.uint8), 2, axis=0))
+    assert fit_trimap(fitted, prepared) is fitted
+    with pytest.raises(ValueError, match="không khớp"):
+        fit_trimap(np.zeros((3, 3), np.uint8), prepared)
+    with pytest.raises(ValueError, match="0, 128 và 255"):
+        fit_trimap(np.full((4, 8), 7, np.uint8), prepared)
+
+
+def test_quality_study_reference_loader_uses_shared_strict_loaders(tmp_path):
+    from scripts.run_quality_study import load_reference
+    from src.processing.pipeline import prepare_input
+
+    prepared = prepare_input(load_image_bytes(to_png_bytes(np.zeros((2, 4), np.uint8)), "a.png"), 4)
+    trimap = tmp_path / "t.png"
+    trimap.write_bytes(to_png_bytes(np.array([[0, 128, 255, 0]] * 2, np.uint8)))
+    np.testing.assert_array_equal(load_reference(trimap, None, prepared, trimap=True), [[0, 128, 255, 0]] * 2)
+    rgba = tmp_path / "rgba.png"
+    rgba.write_bytes(to_png_bytes(np.zeros((2, 4, 4), np.uint8)))  # alpha = 0: trước đây bị bỏ qua âm thầm
+    with pytest.raises(InputError, match="trong suốt"):
+        load_reference(rgba, None, prepared, trimap=False)
+    generated = np.zeros((2, 4), np.uint8)
+    assert load_reference(None, generated, prepared, trimap=False) is generated

@@ -174,8 +174,11 @@ def _render_result(ctx, run: dict, pending: bool) -> None:
         if invert_foreground:
             fg = sorted(set(options) - set(fg))
         post = ui.morphology_controls("km")
+    # Kết quả chỉ phụ thuộc tập cụm (không phụ thuộc thứ tự chọn) và hậu xử lý.
+    outputs_key = (tuple(sorted(fg)), post)
     try:
-        out = kmeans_outputs(prep, result, fg, post) if tab_fg.open or (tab_dl.open and not pending) else None
+        out = (ui.cached_outputs(run, outputs_key, lambda: kmeans_outputs(prep, result, fg, post))
+               if tab_fg.open or (tab_dl.open and not pending) else None)
     except (ValueError, MemoryError) as exc:
         run.pop("_export_cache", None)
         run.pop("_original_export_cache", None)
@@ -197,7 +200,7 @@ def _render_result(ctx, run: dict, pending: bool) -> None:
     if tab_dl.open and not pending:
         with tab_dl:
             st.caption("Các tệp dùng tham số lần chạy ở trên và cụm đối tượng đã chọn.")
-            export_key = (tuple(sorted(fg)), post)
+            export_key = outputs_key
             files = ui.cached_export_files(run, export_key, lambda: kmeans_export_files(prep, params, result, out))
             if files is not None:
                 ui.download_buttons(files, DOWNLOAD_LABELS, "km_dl")

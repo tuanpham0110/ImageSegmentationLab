@@ -252,8 +252,10 @@ def _render_multi(ctx, run: dict, pending: bool) -> None:
     fg = st.multiselect("Lớp làm đối tượng (foreground)", options, format_func=lambda c: f"Lớp {c}", key=fg_key,
                         help="Chọn một hoặc nhiều lớp. Lựa chọn ban đầu là gợi ý theo viền ảnh.")
     save_foreground(run, fg)
+    # Kết quả chỉ phụ thuộc tập lớp (không phụ thuộc thứ tự chọn); post cố định theo lần chạy.
+    outputs_key = (tuple(sorted(fg)), post)
     try:
-        out = multi_otsu_outputs(prep, r, labels, fg, post)
+        out = ui.cached_outputs(run, outputs_key, lambda: multi_otsu_outputs(prep, r, labels, fg, post))
     except (ValueError, MemoryError) as exc:
         run.pop("_export_cache", None)
         st.error("Không tạo ảnh kết quả được. " + str(exc))
@@ -288,7 +290,7 @@ def _render_multi(ctx, run: dict, pending: bool) -> None:
 
     if tab_dl.open and not pending:
         with tab_dl:
-            export_key = (tuple(fg), post)
+            export_key = outputs_key
             files = ui.cached_export_files(run, export_key, lambda: multi_otsu_export_files(prep, out))
             if files is not None:
                 ui.download_buttons(files, MULTI_DOWNLOAD_LABELS, "otsu_multi_dl")

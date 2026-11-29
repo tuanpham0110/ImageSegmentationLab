@@ -40,6 +40,8 @@ class InputContext:
     sample: dict | None  # mục trong samples.json nếu là ảnh mẫu
     ground_truth: np.ndarray | None  # mask GT ở kích thước xử lý (nếu có)
     ground_truth_warning: str | None = None
+    ground_truth_path: Path | None = None  # tệp GT đã nạp, để biết khi nào được dùng lại
+    ground_truth_stamp: tuple[int, int] | None = None  # (mtime_ns, size) của tệp GT khi nạp
 
 
 @st.cache_data(show_spinner=False)
@@ -95,6 +97,17 @@ def thumbnail(path: str, size: int = 220) -> np.ndarray:
     return np.asarray(img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), resample))
 
 
+def _file_stamp(path: Path | None) -> tuple[int, int] | None:
+    """Dấu vết rẻ (một lần stat) để nhận ra tệp GT trên đĩa đã được sửa/thay."""
+    if path is None:
+        return None
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return info.st_mtime_ns, info.st_size
+
+
 def build_context(data: bytes, name: str, max_side: int, gray_method: str, sample: dict | None,
                   *, gt_path: Path | None = None, median_size: int = 1) -> InputContext:
     """Chuẩn bị ảnh nguồn và thử nạp mask tham chiếu tùy chọn."""
@@ -102,7 +115,14 @@ def build_context(data: bytes, name: str, max_side: int, gray_method: str, sampl
     signature = f"{digest}|{max_side}|{gray_method}|m{median_size}|{name}"
     current = get_context()
     same_source = current is not None and current.signature.split("|", 1)[0] == digest and current.loaded.source_name == name
+    gt_stamp = _file_stamp(gt_path)
     if same_source and current.signature == signature:
+        if (current.sample == sample and current.ground_truth_path == gt_path
+                and current.ground_truth_warning is None and current.ground_truth_stamp == gt_stamp):
+            # Cùng ảnh, tiền xử lý và tệp GT chưa đổi: lượt rerun giao diện dùng lại ngữ cảnh,
+            # không đọc/giải mã/kiểm tra CRC và co giãn lại GT của ảnh mẫu. GT lỗi lần trước
+            # luôn được thử lại để sửa tệp trên đĩa có hiệu lực ngay.
+            return current
         # Cùng ảnh và tiền xử lý: dùng mảng đã có trong phiên, tránh băm và đọc cache lần nữa.
         loaded = current.loaded
         prepared = current.prepared
@@ -118,7 +138,8 @@ def build_context(data: bytes, name: str, max_side: int, gray_method: str, sampl
             reason = str(exc) or "Không đủ bộ nhớ để xử lý mask."
             warning = f"Không dùng được mask tham chiếu của ảnh mẫu. {reason} Vẫn có thể phân đoạn và tải kết quả."
     return InputContext(loaded=loaded, prepared=prepared, signature=signature, sample=sample,
-                        ground_truth=gt, ground_truth_warning=warning)
+                        ground_truth=gt, ground_truth_warning=warning, ground_truth_path=gt_path,
+                        ground_truth_stamp=gt_stamp)
 
 
 def set_context(ctx: InputContext | None, error: str | None = None) -> None:

@@ -24,19 +24,20 @@ for variable in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
 os.environ.setdefault("MPLBACKEND", "Agg")
 
 import numpy as np  # noqa: E402
-from PIL import Image  # noqa: E402
 
 from scripts.evaluate_real_images import DATA as OXFORD  # noqa: E402
 from src.processing.pipeline import (  # noqa: E402
     TIMING_SCOPE,
     KMeansParams,
     default_foreground,
+    fit_ground_truth,
+    fit_trimap,
     prepare_input,
     run_kmeans,
     run_otsu,
 )
 from src.processing.postprocessing import mask_from_labels  # noqa: E402
-from src.utils.image_io import load_any, load_image_bytes, to_png_bytes  # noqa: E402
+from src.utils.image_io import load_any, load_image_bytes, load_mask_path, load_trimap_path, to_png_bytes  # noqa: E402
 from src.utils.metrics import compare_masks, compare_trimap  # noqa: E402
 
 DATA = ROOT / "data"
@@ -94,15 +95,13 @@ def equal_luma_case():
     return load_image_bytes(data, "equal_luma_color.png"), target.astype(np.uint8) * 255, data
 
 
-def load_reference(path: Path | None, generated, size, *, trimap: bool):
+def load_reference(path: Path | None, generated, prepared, *, trimap: bool):
+    """Đọc tham chiếu bằng bộ đọc nghiêm ngặt dùng chung với giao diện và đưa về kích thước xử lý."""
     if path is None:
         return generated
-    with Image.open(path) as source:
-        reference = np.asarray(source.convert("L").resize(size, Image.Resampling.NEAREST))
-    allowed = (0, 128, 255) if trimap else (0, 255)
-    if not np.all(np.isin(reference, allowed)):
-        raise ValueError(f"Nhãn tham chiếu không hợp lệ trong {path}.")
-    return reference
+    if trimap:
+        return fit_trimap(load_trimap_path(path), prepared)
+    return fit_ground_truth(load_mask_path(path), prepared)
 
 
 def cluster(prepared, case: Case, k: int, seed: int = 0, init: str = "kmeans++"):
@@ -247,7 +246,7 @@ def run_case(case: Case, repeats: int, output_dir: Path):
     otsu = results[None]
     verify_otsu(prepared.gray, otsu)
     trimap = case.group == "photo"
-    reference = load_reference(case.reference, generated_reference, prepared.resize.processed_size, trimap=trimap)
+    reference = load_reference(case.reference, generated_reference, prepared, trimap=trimap)
     gt_kind = ("trimap" if trimap else "binary") if reference is not None else None
     figure_path = Path("images") / f"{case.id}.png"
     entry = {"id": case.id, "title": case.title, "group": case.group, "gt_kind": gt_kind,

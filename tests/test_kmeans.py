@@ -389,3 +389,42 @@ def test_tol_stop_with_label_flip_keeps_iterating_instead_of_giving_up():
     np.testing.assert_array_equal(result.labels, [1, 1, 0, 0, 1, 1])
     np.testing.assert_allclose(result.centers.ravel(), [4.5, 16.25])
     assert not any("Chưa hội tụ" in w for w in result.warnings)
+
+
+@pytest.mark.parametrize("seed", [0, 1, 7])
+def test_lab_kmeans_pp_skips_row_unique_without_changing_result(monkeypatch, seed):
+    # sRGB -> Lab là đơn ánh nên các màu RGB phân biệt vẫn là các dòng Lab phân biệt:
+    # K-means++ trên Lab không cần np.unique theo hàng (tốn ~26% thời gian với ảnh lớn).
+    import src.algorithms.kmeans as km
+
+    rng = np.random.default_rng(seed)
+    img = rng.integers(0, 256, (48, 40, 3), dtype=np.uint8)
+    img[:12] = 40  # thêm nhiều pixel lặp để trọng số khác 1
+    values, inverse, counts = unique_pixels(image_to_features(img, "rgb", dtype=np.uint8))
+    lab = km.rgb_to_lab(values)
+    # Đường cũ: _kmeans tự gọi unique_rows trên các vector Lab.
+    expected = km._kmeans(lab, 4, 100, 1e-4, seed, "kmeans++", km.DEFAULT_CHUNK_SIZE, counts,
+                          km.LIGHTNESS_ORDER, already_unique=False)
+
+    def fail(_data):
+        raise AssertionError("unique_rows không được gọi cho Lab + K-means++")
+
+    monkeypatch.setattr(km, "unique_rows", fail)
+    result = segment_image_kmeans(img, 4, "lab", seed=seed, init="kmeans++")
+    np.testing.assert_array_equal(result.labels.ravel(), expected.labels[inverse])
+    np.testing.assert_array_equal(result.centers, expected.centers)
+    assert result.core.sse == expected.sse
+    assert result.core.n_iter == expected.n_iter and result.core.converged == expected.converged
+    assert result.core.warnings == expected.warnings
+
+
+def test_lab_random_init_still_orders_distinct_lab_rows(monkeypatch):
+    # Khởi tạo ngẫu nhiên chọn theo chỉ số dòng phân biệt: vẫn phải sắp Lab như kmeans tổng quát.
+    import src.algorithms.kmeans as km
+
+    calls = []
+    original = km.unique_rows
+    monkeypatch.setattr(km, "unique_rows", lambda data: calls.append(data.shape) or original(data))
+    img = np.random.default_rng(3).integers(0, 256, (20, 20, 3), dtype=np.uint8)
+    segment_image_kmeans(img, 3, "lab", seed=0, init="random")
+    assert calls

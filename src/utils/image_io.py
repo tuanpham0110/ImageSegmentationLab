@@ -7,6 +7,7 @@ import io
 import json
 import re
 import struct
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -74,6 +75,28 @@ def _binary_reference_mask(pixels: np.ndarray, white: int = 255) -> np.ndarray:
     return (pixels != 0).astype(np.uint8) * np.uint8(255)
 
 
+# Bộ kiểm tra nhãn tham chiếu nhận (pixel ở độ sâu gốc, giá trị trắng 255/65535) -> uint8.
+ReferenceLabels = Callable[[np.ndarray, int], np.ndarray]
+TRIMAP_UNKNOWN = 128  # Trimap Oxford VGG: 0 nền, 128 biên không chắc chắn, 255 đối tượng.
+
+
+def _trimap_reference(pixels: np.ndarray, white: int = 255) -> np.ndarray:
+    """Xác nhận trimap 0/128/255 (16 bit: 0/32896/65535) và đưa về uint8 0/128/255."""
+    message = "Trimap tham chiếu chỉ được chứa 0 (nền), 128 (biên không chắc chắn) và 255 (đối tượng)."
+    if pixels.ndim == 3:
+        if not _rgb_is_gray(pixels):
+            raise InputError(message)
+        pixels = pixels[..., 0]
+    unknown = TRIMAP_UNKNOWN * (white // 255)  # 16 bit: 128 * 257, cùng tỉ lệ với 255 * 257
+    foreground, uncertain = pixels == white, pixels == unknown
+    if np.any(~(foreground | uncertain | (pixels == 0))):
+        raise InputError(message)
+    out = np.zeros(pixels.shape, dtype=np.uint8)
+    out[uncertain] = TRIMAP_UNKNOWN
+    out[foreground] = 255
+    return out
+
+
 def _composite_alpha(img: Image.Image, notes: list[str], reject_transparency: bool = False) -> Image.Image:
     """Ghép ảnh có kênh alpha lên nền trắng (pixel trong suốt trở thành trắng).
 
@@ -131,7 +154,8 @@ def _png16_low_bytes(data: bytes) -> np.ndarray | None:
         return None
 
 
-def _png16_logical_mask(img: Image.Image, data: bytes, color_type: int, *, strict: bool = False) -> np.ndarray | None:
+def _png16_logical_mask(img: Image.Image, data: bytes, color_type: int, *,
+                        strict: ReferenceLabels | None = None) -> np.ndarray | None:
     """Giữ nhãn 0/1 ở độ sâu gốc và kiểm tra mask đục trước khi đọc độ sáng."""
     high = np.asarray(img)
     has_alpha = color_type in (4, 6)
@@ -151,9 +175,9 @@ def _png16_logical_mask(img: Image.Image, data: bytes, color_type: int, *, stric
     color = low[..., 1:2] if color_type == 4 else low[..., :3]
     if strict:
         if color_type != 4 and (not _rgb_is_gray(high) or not _rgb_is_gray(color)):
-            raise InputError("Mask tham chiếu phải là mask nhị phân với ba kênh màu bằng nhau.")
+            raise InputError("Ảnh tham chiếu (mask nhị phân hoặc trimap) phải có ba kênh màu bằng nhau.")
         gray = (high[..., 0].astype(np.uint16) << 8) | color[..., 0]
-        return _binary_reference_mask(gray, white=65535)
+        return strict(gray, 65535)
     if not has_high_color and np.all(color <= 1) and np.all(color == color[..., :1]):
         return color[..., 0] * np.uint8(255)
     return None
@@ -185,8 +209,12 @@ def load_image_bytes(data: bytes, name: str = "image") -> LoadedImage:
     return _load_image_bytes(data, name, normalize_high_depth=True)
 
 
-def _load_image_bytes(data: bytes, name: str, *, normalize_high_depth: bool, strict_mask: bool = False) -> LoadedImage:
-    """Dùng chung kiểm tra/giải mã; mask giữ thang sáng tuyệt đối thay vì giãn tương phản."""
+def _load_image_bytes(data: bytes, name: str, *, normalize_high_depth: bool,
+                      strict_mask: ReferenceLabels | None = None) -> LoadedImage:
+    """Dùng chung kiểm tra/giải mã; mask giữ thang sáng tuyệt đối thay vì giãn tương phản.
+
+    strict_mask: bộ kiểm tra nhãn tham chiếu (mask nhị phân hoặc trimap) áp dụng ở độ sâu gốc.
+    """
     ext = Path(name).suffix.lower()
     if ext and ext not in SUPPORTED_IMAGE_EXTS:
         raise InputError(f"Định dạng '{ext}' không được hỗ trợ. Chỉ nhận PNG, JPG, JPEG, BMP.")
@@ -253,7 +281,8 @@ def _load_image_bytes(data: bytes, name: str, *, normalize_high_depth: bool, str
 
 
 def _decoded_array(img: Image.Image, notes: list[str], normalize_high_depth: bool,
-                   png16_mask: tuple[bytes, int] | None = None, *, strict_mask: bool = False) -> tuple[np.ndarray, str]:
+                   png16_mask: tuple[bytes, int] | None = None, *,
+                   strict_mask: ReferenceLabels | None = None) -> tuple[np.ndarray, str]:
     orientation = img.getexif().get(0x0112, 1)  # thẻ EXIF Orientation
     if orientation not in (1, None):
         img = ImageOps.exif_transpose(img)
@@ -277,7 +306,7 @@ def _decoded_array(img: Image.Image, notes: list[str], normalize_high_depth: boo
         if has_transparency and not normalize_high_depth:
             raise InputError(MASK_TRANSPARENCY_ERROR)
         if strict_mask:
-            return _binary_reference_mask(raw, white=65535), mode
+            return strict_mask(raw, 65535), mode
         if normalize_high_depth:
             if has_transparency:
                 visible = ~hidden
@@ -314,7 +343,7 @@ def _decoded_array(img: Image.Image, notes: list[str], normalize_high_depth: boo
             notes.append(f"Ảnh chế độ {mode} được chuyển sang RGB.")
 
     if strict_mask:
-        return _binary_reference_mask(arr), mode
+        return strict_mask(arr, 255), mode
 
     if arr.ndim == 3 and _rgb_is_gray(arr):
         arr = arr[..., 0].copy()
@@ -483,7 +512,8 @@ def load_mask_bytes(data: bytes, name: str = "mask.png", *, strict: bool = False
     """
     if Path(name).suffix.lower() == ".csv":
         return _binary_reference_mask(load_csv_bytes(data, name).array)
-    loaded = _load_image_bytes(data, name, normalize_high_depth=False, strict_mask=strict)
+    loaded = _load_image_bytes(data, name, normalize_high_depth=False,
+                               strict_mask=_binary_reference_mask if strict else None)
     if strict:
         return loaded.array
     arr = loaded.array if loaded.array.ndim == 2 else loaded.array.mean(axis=2)
@@ -494,6 +524,28 @@ def load_mask_bytes(data: bytes, name: str = "mask.png", *, strict: bool = False
     # nhãn 0/1. Nhãn xám 16 bit thật đã được nhận diện ở thang gốc phía trên.
     logical = not high_depth and np.all((arr == 0) | (arr == 1))
     return np.where(arr > (0 if logical else 127), 255, 0).astype(np.uint8)
+
+
+def load_trimap_bytes(data: bytes, name: str = "trimap.png") -> np.ndarray:
+    """Đọc trimap PNG/BMP (0 nền, 128 biên không chắc chắn, 255 đối tượng), trả uint8.
+
+    Dùng đúng các kiểm tra của mask đánh giá (strict): nhận dạng định dạng theo nội dung,
+    CRC/IEND của PNG, giới hạn dung lượng/số pixel, xoay EXIF, từ chối vùng trong suốt và
+    đọc PNG 16 bit ở độ sâu gốc (0/32896/65535) thay vì cắt byte thấp.
+    """
+    return _load_image_bytes(data, name, normalize_high_depth=False, strict_mask=_trimap_reference).array
+
+
+def load_mask_path(path: str | Path, *, strict: bool = True) -> np.ndarray:
+    """Đọc mask tham chiếu từ đĩa (tệp được mở và đóng trong read_input_bytes)."""
+    p = Path(path)
+    return load_mask_bytes(read_input_bytes(p), p.name, strict=strict)
+
+
+def load_trimap_path(path: str | Path) -> np.ndarray:
+    """Đọc trimap tham chiếu từ đĩa với cùng giới hạn dung lượng như tệp tải lên."""
+    p = Path(path)
+    return load_trimap_bytes(read_input_bytes(p), p.name)
 
 
 # ----------------------------- Ghi kết quả -----------------------------

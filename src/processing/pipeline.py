@@ -105,16 +105,28 @@ NO_POSTPROCESS = MaskPostprocess()
 
 def fit_ground_truth(gt: np.ndarray, prepared: PreparedInput) -> np.ndarray:
     """Đưa mask ground truth về đúng kích thước xử lý (nội suy láng giềng gần nhất)."""
-    gt = np.where(mask_to_bool(gt), np.uint8(255), np.uint8(0))
+    return _fit_reference_size(np.where(mask_to_bool(gt), np.uint8(255), np.uint8(0)), prepared)
+
+
+def fit_trimap(trimap: np.ndarray, prepared: PreparedInput) -> np.ndarray:
+    """Đưa trimap 0/128/255 về kích thước xử lý, giữ nguyên ba nhãn (láng giềng gần nhất)."""
+    trimap = np.asarray(trimap)
+    if trimap.ndim != 2 or trimap.dtype != np.uint8 or not np.all(np.isin(trimap, (0, 128, 255))):
+        raise ValueError("Trimap phải là ma trận uint8 2 chiều chỉ chứa 0, 128 và 255.")
+    return _fit_reference_size(trimap, prepared)
+
+
+def _fit_reference_size(reference: np.ndarray, prepared: PreparedInput) -> np.ndarray:
+    """Chỉ nhận tham chiếu ở kích thước xử lý hoặc đúng kích thước ảnh gốc."""
     w, h = prepared.resize.processed_size
-    if gt.shape == (h, w):
-        return gt
+    if reference.shape == (h, w):
+        return reference
     ow, oh = prepared.resize.original_size
-    if gt.shape != (oh, ow):
+    if reference.shape != (oh, ow):
         raise ValueError(
-            f"Kích thước ground truth {gt.shape[1]}x{gt.shape[0]} không khớp ảnh gốc {ow}x{oh}."
+            f"Kích thước ground truth {reference.shape[1]}x{reference.shape[0]} không khớp ảnh gốc {ow}x{oh}."
         )
-    return resize_to(gt, (w, h), "nearest")
+    return resize_to(reference, (w, h), "nearest")
 
 
 def original_size_png_files(source: np.ndarray, mask: np.ndarray, prefix: str,

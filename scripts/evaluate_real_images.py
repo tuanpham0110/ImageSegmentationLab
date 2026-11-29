@@ -22,10 +22,10 @@ sys.path.insert(0, str(ROOT))
 import numpy as np  # noqa: E402
 
 from src.processing.pipeline import (  # noqa: E402
-    TIMING_SCOPE, KMeansParams, default_foreground, kmeans_outputs,
+    TIMING_SCOPE, KMeansParams, default_foreground, fit_trimap, kmeans_outputs,
     prepare_input, run_kmeans, run_otsu,
 )
-from src.utils.image_io import load_image_bytes, load_path  # noqa: E402
+from src.utils.image_io import load_image_bytes, load_path, load_trimap_path  # noqa: E402
 from src.utils.metrics import compare_trimap  # noqa: E402
 
 SOURCE_PAGE = "https://www.robots.ox.ac.uk/~vgg/data/iseg/"
@@ -90,11 +90,8 @@ def evaluate(image_path: Path, split: str, gain: float, repeats: int) -> dict:
     assert len(set(signatures)) == 1, f"Non-repeatable segmentation: {image_path.name}"
     # Ground truth is read only after all predictions have been fixed.
     gt_path = DATA / "images-gt" / (image_path.stem + ".png")
-    from PIL import Image
-    with Image.open(gt_path) as mask:
-        gt = np.asarray(mask.convert("L").resize(prepared.resize.processed_size, Image.Resampling.NEAREST))
-    if not set(np.unique(gt)).issubset({0, 128, 255}):
-        raise ValueError(f"Unexpected annotation labels: {gt_path.name}")
+    # Shared strict loader: format sniffing, EXIF, no transparency, native-depth 16-bit labels 0/128/255.
+    gt = fit_trimap(load_trimap_path(gt_path), prepared)
     valid = gt != 128  # Oxford trimap: 128 is uncertain boundary, not foreground.
     km_scores = compare_trimap(output.mask, gt)
     otsu_scores = compare_trimap(otsu.mask, gt)

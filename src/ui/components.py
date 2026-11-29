@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from html import escape
 from pathlib import Path
+from typing import TypeVar
 
 import numpy as np
 import streamlit as st
@@ -13,6 +14,8 @@ from PIL import Image
 from src.processing.filters import MORPH_LABELS
 from src.processing.pipeline import MaskPostprocess, PreparedInput, original_size_png_files
 from src.utils import visualization as viz
+
+T = TypeVar("T")
 
 MIN_DISPLAY_SIDE = 256  # ảnh nhỏ hơn được phóng to (nearest) khi HIỂN THỊ để nhìn rõ từng pixel
 METHOD_PAGES = {
@@ -194,6 +197,22 @@ def cached_export_files(run: dict, key: tuple, build: Callable[[], dict[str, tup
         return None
     run[cache_key] = {"key": key, "files": files}
     return files
+
+
+def cached_outputs(run: dict, key: tuple, build: Callable[[], T], *, cache_key: str = "_outputs_cache") -> T:
+    """Giữ kết quả dẫn xuất (mask, ảnh tách nền, overlay) của lần chạy theo khoá lựa chọn.
+
+    Rerun giao diện (đổi tab, bấm checkbox khác) không tính lại mask/cutout. Chỉ giữ một bộ
+    để bộ nhớ phiên không tăng theo số lựa chọn đã thử; cache nằm trong payload nên bị bỏ
+    cùng payload khi chạy lại hoặc đổi đầu vào. Lỗi được ném lại và không để lại cache cũ.
+    """
+    cached = run.get(cache_key)
+    if cached is not None and cached["key"] == key:
+        return cached["value"]
+    run.pop(cache_key, None)
+    value = build()
+    run[cache_key] = {"key": key, "value": value}
+    return value
 
 
 def offer_original_size_pngs(ctx, run: dict, key: tuple, prefix: str, mask: np.ndarray,

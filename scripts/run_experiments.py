@@ -26,7 +26,6 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
-from PIL import Image  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -46,7 +45,7 @@ from src.processing.pipeline import (  # noqa: E402
     run_kmeans,
     run_otsu,
 )
-from src.utils.image_io import load_path  # noqa: E402
+from src.utils.image_io import load_mask_path, load_path  # noqa: E402
 from src.utils.metrics import compare_masks  # noqa: E402
 
 DATA = ROOT / "data"
@@ -84,7 +83,8 @@ def main() -> int:
         prepared = prepare_input(load_path(DATA / s["file"]), 800)
         gt = None
         if s["ground_truth"]:
-            gt = fit_ground_truth(np.asarray(Image.open(DATA / s["ground_truth"]).convert("L")), prepared)
+            # Cùng bộ đọc mask nghiêm ngặt với giao diện để IoU/Dice báo cáo khớp số trên UI.
+            gt = fit_ground_truth(load_mask_path(DATA / s["ground_truth"]), prepared)
         params = KMeansParams(k=s["suggested"]["k"], feature=s["suggested"]["feature"], seed=0)
         km, km_t = timed(lambda: run_kmeans(prepared, params), args.repeats,
                          elapsed=lambda result: result.core.elapsed_seconds)

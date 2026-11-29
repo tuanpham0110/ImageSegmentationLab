@@ -585,9 +585,12 @@ def segment_image_kmeans(
         order_weights = LIGHTNESS_ORDER
     # K-means có trọng số trên các giá trị phân biệt == K-means trên toàn bộ pixel
     # unique_pixels đã trả các dòng xám/RGB phân biệt theo thứ tự chuẩn.
-    # Lab vẫn sắp các vector chuyển đổi như kmeans tổng quát khi khởi tạo ngẫu nhiên.
+    # sRGB -> Lab là đơn ánh (đã kiểm tra trên đủ 2^24 màu), nên các dòng Lab vẫn phân biệt.
+    # K-means++ chỉ cần SỐ dòng phân biệt để chặn K, bỏ được np.unique theo hàng (rất tốn
+    # trên hàng triệu màu). Khởi tạo ngẫu nhiên vẫn sắp các vector Lab như kmeans tổng quát
+    # để cùng seed chọn đúng cùng tâm ban đầu.
     core = _kmeans(values, k, max_iter, tol, seed, init, DEFAULT_CHUNK_SIZE, counts, order_weights,
-                   already_unique=feature != "lab")
+                   already_unique=feature != "lab" or init == "kmeans++")
     display = lab_to_rgb(core.centers) if feature == "lab" else core.centers
     palette = np.clip(np.round(display), 0, 255).astype(np.uint8)
     # Tra màu trên tập mức xám trước khi mở rộng nhãn cho toàn ảnh.

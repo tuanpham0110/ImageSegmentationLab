@@ -223,7 +223,7 @@ def _result_tabs(ctx, run, otsu, uploaded_gt, pending: bool) -> None:
     if downloads.open and pending:
         return
     try:
-        out = kmeans_outputs(prep, km, fg)
+        out = ui.cached_outputs(run, tuple(sorted(fg)), lambda: kmeans_outputs(prep, km, fg))
     except (ValueError, MemoryError) as exc:
         run.pop("_export_cache", None)
         st.error("Không tạo ảnh kết quả được. Hãy kiểm tra lựa chọn cụm hoặc giảm giới hạn cạnh dài. " + str(exc))

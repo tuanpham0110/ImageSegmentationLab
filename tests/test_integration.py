@@ -22,7 +22,7 @@ from src.processing.pipeline import (
     run_kmeans,
     run_otsu,
 )
-from src.utils.image_io import load_image_bytes, load_mask_bytes, load_path, parse_csv_matrix, to_png_bytes
+from src.utils.image_io import load_image_bytes, load_mask_bytes, load_mask_path, load_path, parse_csv_matrix, to_png_bytes
 from src.utils.metrics import compare_masks
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,7 +35,7 @@ def load_sample(sid, max_side=800):
     prepared = prepare_input(load_path(DATA / entry["file"]), max_side)
     gt = None
     if entry["ground_truth"]:
-        gt = fit_ground_truth(np.asarray(Image.open(DATA / entry["ground_truth"]).convert("L")), prepared)
+        gt = fit_ground_truth(load_mask_path(DATA / entry["ground_truth"]), prepared)
     return entry, prepared, gt
 
 
@@ -1293,3 +1293,111 @@ def test_low_bit_gray_transparent_ground_truth_upload_is_rejected():
     assert not at.exception
     assert any("vùng trong suốt" in e.value for e in at.error)
     assert _iou_rows(at) is None
+
+
+# ---------------- Hiệu năng rerun: không tính lại kết quả dẫn xuất ----------------
+
+def test_sample_ground_truth_is_decoded_once_until_the_file_changes(monkeypatch, tmp_path):
+    from src.ui import sidebar, state
+
+    entry = next(s for s in MANIFEST if s["id"] == "circle_black_on_white")
+    for rel in (entry["file"], entry["ground_truth"]):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes((DATA / rel).read_bytes())
+    monkeypatch.setattr(sidebar, "DATA_DIR", tmp_path)
+    calls, original = [], state.load_mask_bytes
+
+    def tracked(data, name, **kwargs):
+        calls.append(name)
+        return original(data, name, **kwargs)
+
+    monkeypatch.setattr(state, "load_mask_bytes", tracked)
+    at = _app("kmeans")
+    at.session_state["sample_id"] = entry["id"]
+    at.run()
+    next(b for b in at.button if b.label.startswith("Chạy K-means")).click().run()
+    _select_result_tab(at, "kmeans", "Tách nền (chọn đối tượng)")
+    at.checkbox(key="km_invert_foreground").check().run()
+    _select_result_tab(at, "kmeans", "Thống kê")
+    assert not at.exception and len(calls) == 1
+    ctx = at.session_state["_input_ctx"]
+    assert ctx.ground_truth is not None and ctx.ground_truth_warning is None
+
+    # Ghi lại cùng mask với kích thước tệp khác: tệp đổi trên đĩa phải được đọc lại.
+    with Image.open(DATA / entry["ground_truth"]) as gt:
+        gt.save(tmp_path / entry["ground_truth"], format="PNG", compress_level=0)
+    at.run()
+    assert not at.exception and len(calls) == 2
+    np.testing.assert_array_equal(at.session_state["_input_ctx"].ground_truth, ctx.ground_truth)
+    at.run()
+    assert len(calls) == 2
+
+
+
+def _count_calls(monkeypatch, module, name) -> list:
+    calls, original = [], getattr(module, name)
+
+    def tracked(*args, **kwargs):
+        calls.append(args)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, tracked)
+    return calls
+
+
+def _foreground_box(at, label):
+    return next(m for m in at.multiselect if m.label.startswith(label))
+
+
+def test_kmeans_outputs_are_cached_per_foreground_and_postprocess(monkeypatch):
+    from src.ui import page_kmeans
+
+    calls = _count_calls(monkeypatch, page_kmeans, "kmeans_outputs")
+    at = _app("kmeans", "Tách nền (chọn đối tượng)")
+    at.session_state["sample_id"] = "gray_levels_objects"
+    at.run()
+    next(b for b in at.button if b.label.startswith("Chạy K-means")).click().run()
+    assert not at.exception and len(calls) == 1
+    at.run()
+    _select_result_tab(at, "kmeans", "Kết quả phân cụm")  # tab không cần mask: không tính
+    _select_result_tab(at, "kmeans", "Tách nền (chọn đối tượng)")
+    _select_result_tab(at, "kmeans", "Tải xuống")  # tệp xuất dùng lại cùng kết quả
+    assert not at.exception and len(calls) == 1 and at.get("download_button")
+
+    _select_result_tab(at, "kmeans", "Tách nền (chọn đối tượng)")
+    label = "Cụm làm đối tượng"
+    before = sorted(_foreground_box(at, label).value)
+    _foreground_box(at, label).set_value([0, 1]).run()
+    _foreground_box(at, label).set_value([1, 0]).run()  # cùng tập cụm, khác thứ tự: dùng lại
+    expected = 1 if before == [0, 1] else 2
+    assert not at.exception and len(calls) == expected
+    at.checkbox(key="km_invert_foreground").check().run()  # đổi tập cụm hiệu lực: tính lại
+    assert not at.exception and len(calls) == expected + 1
+    assert sorted(calls[-1][2]) == sorted(set(range(len(_foreground_box(at, label).options))) - {0, 1})
+    at.run()
+    assert len(calls) == expected + 1
+
+
+def test_multi_otsu_outputs_are_cached_per_selected_classes(monkeypatch):
+    from src.ui import page_otsu
+
+    calls = _count_calls(monkeypatch, page_otsu, "multi_otsu_outputs")
+    at = _app("otsu").run()
+    at.radio(key="otsu_classes").set_value("3 lớp — Multi-Otsu (2 ngưỡng)").run()
+    next(b for b in at.button if b.label == "Chạy Otsu").click().run()
+    assert not at.exception and len(calls) == 1
+    at.session_state["multiotsu_result_tab"] = "Histogram"
+    at.run()
+    at.session_state["multiotsu_result_tab"] = "Tải xuống"
+    at.run()
+    assert not at.exception and len(calls) == 1 and at.get("download_button")
+    label = "Lớp làm đối tượng"
+    before = sorted(_foreground_box(at, label).value)
+    options = list(_foreground_box(at, label).options)
+    target = [int(o.split()[-1]) for o in options][:2]
+    _foreground_box(at, label).set_value(target).run()
+    _foreground_box(at, label).set_value(target[::-1]).run()
+    expected = 1 if before == sorted(target) else 2
+    assert not at.exception and len(calls) == expected
+    # Khoá xuất đã sắp xếp: đổi thứ tự chọn không tạo lại tệp tải xuống.
+    assert at.session_state["otsu_result"]["_export_cache"]["key"][0] == tuple(sorted(target))
