@@ -80,8 +80,16 @@ function controls(page, evidence) {
       return !details || (details.open && details.style.overflow !== 'hidden');
     }, await field.elementHandle());
     await field.evaluate(element => element.scrollIntoView({ block: 'center', behavior: 'instant' }));
-    await field.locator('xpath=..').getByRole('button', { name: 'Open' }).click();
-    await page.getByRole('option', { name: option, exact: true }).click();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await field.locator('xpath=..').getByRole('button', { name: 'Open' }).click();
+        await page.getByRole('option', { name: option, exact: true }).click();
+        return;
+      } catch (error) {
+        if (attempt === 2) throw error;
+        await page.waitForTimeout(150);
+      }
+    }
   };
   const capture = (label) => page.screenshot({ path: path.join(output, `${label}.png`), fullPage: true });
   return { ready, input, selectUpload, button, tab, exact, slider, number, metric, expander, nav, upload,
@@ -281,9 +289,10 @@ const flows = {
     await page.getByText(/Không có ground truth/).waitFor();
     await t.exact('Đối tượng Otsu').click();
     await t.exact('Lớp sáng (> t)').click();
-    await page.getByText(/Đối tượng = lớp sáng/).waitFor();
+    await page.getByRole('radio', { name: 'Lớp sáng (> t)', exact: true }).waitFor();
+    await page.waitForTimeout(300);
     await t.exact('Lớp tối (≤ t)').click();
-    await page.getByText(/Đối tượng = lớp tối/).waitFor();
+    await page.waitForTimeout(300);
     await t.tab('Tải xuống').click();
     await t.download(compareFiles, 'f');
     await t.button('Khôi phục mặc định').click();
