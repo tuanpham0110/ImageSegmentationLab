@@ -25,7 +25,7 @@ PTIT-DeTai3-ImageSegmentation/
     ├── REPORT.md, SLIDES.pptx, SLIDES_OUTLINE.md
     ├── ACCEPTANCE.md, TEST_CASES.md, PERFORMANCE.md
     ├── DEMO_SCRIPT.md, ALGORITHMS.md, QUESTIONS_AND_ANSWERS.md
-    └── figures/, screenshots/, results/ và các ghi chép kiểm tra
+    └── figures/, screenshots/ thiết yếu và results/ dùng cho báo cáo/nghiệm thu
 ```
 
 ## Thành phần bàn giao
