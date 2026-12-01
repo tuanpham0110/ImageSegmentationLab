@@ -103,10 +103,10 @@ def otsu_from_histogram(hist: np.ndarray) -> OtsuResult:
         raise ValueError("Histogram phải chứa số đếm nguyên.")
     # float64 biểu diễn chính xác số đếm nguyên tới 2**53. Giới hạn này lớn
     # hơn nhiều giới hạn ảnh đầu vào, đồng thời tránh tràn số khi đổi int64.
-    if np.any(h >= 2**53) or h.sum() >= 2**53:
+    n = sum(map(int, h))  # Cộng số nguyên, độc lập với kiểu lưu số đếm (kể cả float16).
+    if n >= 2**53:
         raise ValueError("Tổng số pixel trong histogram quá lớn để tính chính xác bằng float64.")
     counts = h.astype(np.int64)
-    n = int(counts.sum())
     if n <= 0:
         raise ValueError("Histogram rỗng (tổng số pixel = 0).")
 
@@ -151,7 +151,6 @@ def otsu_from_histogram(hist: np.ndarray) -> OtsuResult:
             weight1=0.0,
             mean0=float(level),
             mean1=float("nan"),
-            tied_thresholds=[level],
             elapsed_seconds=time.perf_counter() - t0,
             warnings=warnings,
         )
@@ -274,7 +273,7 @@ class MultiOtsuResult:
     class_weights: list[float]
     class_means: list[float]
     class_counts: list[int]
-    n_tied: int = 1
+    n_tied: int = 0
     elapsed_seconds: float = 0.0
     warnings: list[str] = field(default_factory=list)
 

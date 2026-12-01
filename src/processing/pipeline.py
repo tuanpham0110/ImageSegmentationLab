@@ -126,7 +126,11 @@ def _fit_reference_size(reference: np.ndarray, prepared: PreparedInput) -> np.nd
         raise ValueError(
             f"Kích thước ground truth {reference.shape[1]}x{reference.shape[0]} không khớp ảnh gốc {ow}x{oh}."
         )
-    return resize_to(reference, (w, h), "nearest")
+    fitted = resize_to(reference, (w, h), "nearest")
+    if fitted.max() < 255 and reference.max() == 255:
+        raise ValueError("Toàn bộ đối tượng trong mask tham chiếu đã mất khi thu nhỏ. "
+                         "Hãy tăng cạnh dài xử lý để đánh giá IoU/Dice.")
+    return fitted
 
 
 def original_size_png_files(source: np.ndarray, mask: np.ndarray, prefix: str,
@@ -183,6 +187,12 @@ def default_foreground(result: ImageKMeansResult) -> list[int]:
     return suggest_foreground_clusters(result.labels, result.core.k_effective)
 
 
+def _mask_views(prepared: PreparedInput, mask: np.ndarray) -> dict[str, np.ndarray]:
+    image = prepared.original
+    return {"cutout_rgba": cutout_rgba(image, mask), "cutout_preview": cutout_on_color(image, mask),
+            "overlay": overlay_mask(image, mask)}
+
+
 def kmeans_outputs(prepared: PreparedInput, result: ImageKMeansResult, foreground_clusters,
                    postprocess: MaskPostprocess = NO_POSTPROCESS) -> KMeansOutputs:
     fg = validate_foreground_clusters(foreground_clusters, result.core.k_effective)
@@ -192,9 +202,7 @@ def kmeans_outputs(prepared: PreparedInput, result: ImageKMeansResult, foregroun
         segmented=result.segmented,
         label_color=colorize_labels(result.labels),
         mask=mask,
-        cutout_rgba=cutout_rgba(prepared.original, mask),
-        cutout_preview=cutout_on_color(prepared.original, mask),
-        overlay=overlay_mask(prepared.original, mask),
+        **_mask_views(prepared, mask),
         foreground_clusters=fg,
         raw_mask=raw_mask,
         postprocess=postprocess,
@@ -236,12 +244,7 @@ def kmeans_stats(prepared: PreparedInput, params: KMeansParams, result: ImageKMe
     core = result.core
     return {
         "thuat_toan": "K-means (tự cài đặt, Lloyd)",
-        "anh": prepared.name,
-        "kich_thuoc_goc_WxH": list(prepared.resize.original_size),
-        "kich_thuoc_xu_ly_WxH": list(prepared.resize.processed_size),
-        "chuyen_xam": prepared.gray_method,
-        "tien_xu_ly": _preprocess_stats(prepared),
-        "hau_xu_ly_mask": postprocess.as_dict(),
+        **_input_stats(prepared, postprocess),
         "tham_so": {**params.as_dict(), "feature_thuc_te": result.feature},
         "k_yeu_cau": core.k_requested,
         "k_thuc_te": core.k_effective,
@@ -315,16 +318,21 @@ class OtsuOutputs:
 
 
 def run_otsu(prepared: PreparedInput, polarity: str = "bright", manual_threshold: int | None = None,
-             postprocess: MaskPostprocess = NO_POSTPROCESS) -> OtsuOutputs:
+             postprocess: MaskPostprocess = NO_POSTPROCESS, *,
+             auto_segmentation: tuple[OtsuResult, np.ndarray] | None = None) -> OtsuOutputs:
     """Otsu trên ảnh xám.
 
     polarity: 'bright' = đối tượng là lớp sáng (> t); 'dark' = lớp tối (<= t);
               'auto' = gợi ý theo viền ảnh (suggest_dark_foreground).
     manual_threshold: nếu khác None thì dùng ngưỡng thủ công để phân ngưỡng (ngưỡng Otsu vẫn được tính để đối chiếu).
+    auto_segmentation: kết quả tự động đã tính trên cùng prepared.gray, để đổi lớp đối tượng.
     """
     if polarity not in POLARITIES:
         raise ValueError(f"polarity phải là một trong {POLARITIES}.")
-    res, binary = segment_image_otsu(prepared.gray, manual_threshold)
+    if auto_segmentation is None or manual_threshold is not None:
+        res, binary = segment_image_otsu(prepared.gray, manual_threshold)
+    else:
+        res, binary = auto_segmentation
     t = res.threshold if manual_threshold is None else int(manual_threshold)
     warnings = list(res.warnings) if manual_threshold is None else []
     if manual_threshold is None and not res.valid:
@@ -347,9 +355,7 @@ def run_otsu(prepared: PreparedInput, polarity: str = "bright", manual_threshold
         polarity=polarity,
         binary=binary,
         mask=mask,
-        cutout_rgba=cutout_rgba(prepared.original, mask),
-        cutout_preview=cutout_on_color(prepared.original, mask),
-        overlay=overlay_mask(prepared.original, mask),
+        **_mask_views(prepared, mask),
         foreground_ratio=foreground_ratio(mask),
         warnings=warnings,
         raw_mask=raw_mask,
@@ -357,16 +363,22 @@ def run_otsu(prepared: PreparedInput, polarity: str = "bright", manual_threshold
     )
 
 
-def otsu_stats(prepared: PreparedInput, out: OtsuOutputs) -> dict:
-    r = out.result
+def _input_stats(prepared: PreparedInput, postprocess: MaskPostprocess) -> dict:
     return {
-        "thuat_toan": "Otsu (tự cài đặt từ histogram)",
         "anh": prepared.name,
         "kich_thuoc_goc_WxH": list(prepared.resize.original_size),
         "kich_thuoc_xu_ly_WxH": list(prepared.resize.processed_size),
         "chuyen_xam": prepared.gray_method,
         "tien_xu_ly": _preprocess_stats(prepared),
-        "hau_xu_ly_mask": out.postprocess.as_dict(),
+        "hau_xu_ly_mask": postprocess.as_dict(),
+    }
+
+
+def otsu_stats(prepared: PreparedInput, out: OtsuOutputs) -> dict:
+    r = out.result
+    return {
+        "thuat_toan": "Otsu (tự cài đặt từ histogram)",
+        **_input_stats(prepared, out.postprocess),
         "che_do": out.mode,
         "nguong_otsu": r.threshold,
         "nguong_su_dung": out.threshold_used,
@@ -459,9 +471,7 @@ def multi_otsu_outputs(prepared: PreparedInput, result: MultiOtsuResult, labels:
         label_color=colorize_labels(labels),
         foreground_classes=fg,
         mask=mask,
-        cutout_rgba=cutout_rgba(prepared.original, mask),
-        cutout_preview=cutout_on_color(prepared.original, mask),
-        overlay=overlay_mask(prepared.original, mask),
+        **_mask_views(prepared, mask),
         foreground_ratio=foreground_ratio(mask),
         warnings=list(result.warnings),
         raw_mask=raw_mask,
@@ -473,12 +483,7 @@ def multi_otsu_stats(prepared: PreparedInput, out: MultiOtsuOutputs) -> dict:
     r = out.result
     return {
         "thuat_toan": "Multi-Otsu 3 lớp (tự cài đặt, vét cạn O(256^2))",
-        "anh": prepared.name,
-        "kich_thuoc_goc_WxH": list(prepared.resize.original_size),
-        "kich_thuoc_xu_ly_WxH": list(prepared.resize.processed_size),
-        "chuyen_xam": prepared.gray_method,
-        "tien_xu_ly": _preprocess_stats(prepared),
-        "hau_xu_ly_mask": out.postprocess.as_dict(),
+        **_input_stats(prepared, out.postprocess),
         "nguong": list(r.thresholds),
         "hop_le": r.valid,
         "quy_uoc": "lớp 0: I <= t1; lớp 1: t1 < I <= t2; lớp 2: I > t2",

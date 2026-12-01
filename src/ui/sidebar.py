@@ -17,7 +17,6 @@ from src.ui.state import (
     load_manifest,
     set_context,
 )
-from src.utils.image_io import read_input_bytes
 
 SOURCES = ["Ảnh mẫu", "Tải tệp lên"]
 
@@ -57,15 +56,8 @@ def render_input_sidebar() -> None:
             titles = {s["id"]: s["title"] for s in samples}
             sid = st.selectbox("Chọn ảnh mẫu", sample_ids, key="sample_id", format_func=lambda i: titles[i])
             sample = next(s for s in samples if s["id"] == sid)
-            path = DATA_DIR / sample["file"]
-            try:
-                data, name = read_input_bytes(path), path.name
-            except (InputError, MemoryError) as exc:
-                reason = str(exc) or "Không đủ bộ nhớ để đọc ảnh."
-                message = f"Không đọc được dữ liệu ảnh mẫu. {reason} Hãy kiểm tra thư mục data/ hoặc tải tệp lên."
-                set_context(None, message)
-                st.error(message)
-                return
+            data = DATA_DIR / sample["file"]
+            name = data.name
             if sample["ground_truth"]:
                 gt_path = DATA_DIR / sample["ground_truth"]
         else:

@@ -172,7 +172,7 @@ def render() -> None:
 
 def _render(ctx, run, uploaded_gt, pending: bool) -> None:
     prep, km = ctx.prepared, run["km"]
-    # Payload đã gắn với chữ ký ảnh. Chỉ tính lại Otsu khi đổi cực tính hoặc chạy mới.
+    # Payload gắn với chữ ký ảnh. Đổi cực tính chỉ cần tạo lại mask từ ảnh nhị phân.
     polarity = POLARITY_OPTIONS[st.session_state.get("cmp_otsu_polarity", "Gợi ý theo viền ảnh")]
     try:
         otsu = run.get("otsu")
@@ -180,7 +180,8 @@ def _render(ctx, run, uploaded_gt, pending: bool) -> None:
             run.pop("otsu", None)
             run.pop("_export_cache", None)
             with st.spinner("Đang phân ngưỡng Otsu…", show_time=True):
-                otsu = run_otsu(prep, polarity=polarity)
+                segmentation = (otsu.result, otsu.binary) if otsu is not None else None
+                otsu = run_otsu(prep, polarity=polarity, auto_segmentation=segmentation)
             run["otsu"] = otsu
     except (ValueError, MemoryError) as exc:
         st.error("Không phân ngưỡng được ảnh. Hãy giảm giới hạn cạnh dài hoặc kiểm tra dữ liệu. " + str(exc))

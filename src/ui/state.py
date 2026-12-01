@@ -42,14 +42,19 @@ class InputContext:
     ground_truth_warning: str | None = None
     ground_truth_path: Path | None = None  # tệp GT đã nạp, để biết khi nào được dùng lại
     ground_truth_stamp: tuple[int, int] | None = None  # (mtime_ns, size) của tệp GT khi nạp
+    source_stamp: tuple[Path, tuple[int, int]] | None = None
 
 
-@st.cache_data(show_spinner=False)
 def load_manifest() -> list[dict]:
-    if not MANIFEST_PATH.exists():
-        return []
+    return _read_manifest(MANIFEST_PATH, _file_stamp(MANIFEST_PATH))
+
+
+@st.cache_data(show_spinner=False, max_entries=1)
+def _read_manifest(path: Path, stamp: tuple[int, int] | None) -> list[dict]:
     try:
-        samples = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+        samples = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise InputError(f"Không đọc được danh mục ảnh mẫu data/samples.json: {exc}.") from exc
     text_fields = ("id", "title", "kind", "file", "purpose", "expected")
@@ -70,6 +75,9 @@ def load_manifest() -> list[dict]:
     return samples
 
 
+load_manifest.clear = _read_manifest.clear
+
+
 def sample_by_id(sid: str) -> dict | None:
     return next((s for s in load_manifest() if s["id"] == sid), None)
 
@@ -81,11 +89,10 @@ def _load(data: bytes, name: str) -> LoadedImage:
 
 
 @st.cache_data(show_spinner=False, max_entries=4, ttl=300)
-def _prepare(data: bytes, name: str, max_side: int, gray_method: str, median_size: int = 1,
-             _loaded: LoadedImage | None = None) -> PreparedInput:
-    # _loaded không tham gia hash: bytes + tên tệp đã định danh đầy đủ đầu vào.
-    # Truyền ảnh vừa đọc để cache miss không phải giải mã thêm một lần.
-    return prepare_input(_load(data, name) if _loaded is None else _loaded, max_side, gray_method, median_size)
+def _prepare(digest: str, name: str, max_side: int, gray_method: str, median_size: int,
+             _loaded: LoadedImage) -> PreparedInput:
+    # Digest và tên định danh ảnh đã giải mã, kể cả khi chỉ đổi tham số tiền xử lý.
+    return prepare_input(_loaded, max_side, gray_method, median_size)
 
 
 @st.cache_data(show_spinner=False, max_entries=32)
@@ -108,27 +115,39 @@ def _file_stamp(path: Path | None) -> tuple[int, int] | None:
     return info.st_mtime_ns, info.st_size
 
 
-def build_context(data: bytes, name: str, max_side: int, gray_method: str, sample: dict | None,
+def build_context(data: bytes | Path, name: str, max_side: int, gray_method: str, sample: dict | None,
                   *, gt_path: Path | None = None, median_size: int = 1) -> InputContext:
     """Chuẩn bị ảnh nguồn và thử nạp mask tham chiếu tùy chọn."""
-    digest = hashlib.sha1(data).hexdigest()[:16]
-    signature = f"{digest}|{max_side}|{gray_method}|m{median_size}|{name}"
     current = get_context()
-    same_source = current is not None and current.signature.split("|", 1)[0] == digest and current.loaded.source_name == name
+    stamp = _file_stamp(data) if isinstance(data, Path) else None
+    source_stamp = (data, stamp) if stamp is not None else None
+    if (source_stamp is not None and current is not None and current.source_stamp == source_stamp
+            and current.loaded.source_name == name):
+        digest = current.signature.split("|", 1)[0]
+        loaded = current.loaded
+    else:
+        if isinstance(data, Path):
+            try:
+                data = read_input_bytes(data)
+            except InputError as exc:
+                raise InputError(f"Không đọc được dữ liệu ảnh mẫu. {exc}") from exc
+        digest = hashlib.sha1(data).hexdigest()
+        same_source = (current is not None and current.loaded.source_name == name
+                       and current.signature.startswith(digest + "|"))
+        loaded = current.loaded if same_source else _load(data, name)
+    signature = f"{digest}|{max_side}|{gray_method}|m{median_size}|{name}"
     gt_stamp = _file_stamp(gt_path)
-    if same_source and current.signature == signature:
-        if (current.sample == sample and current.ground_truth_path == gt_path
+    if current is not None and current.signature == signature:
+        if (current.source_stamp == source_stamp and current.sample == sample and current.ground_truth_path == gt_path
                 and current.ground_truth_warning is None and current.ground_truth_stamp == gt_stamp):
             # Cùng ảnh, tiền xử lý và tệp GT chưa đổi: lượt rerun giao diện dùng lại ngữ cảnh,
             # không đọc/giải mã/kiểm tra CRC và co giãn lại GT của ảnh mẫu. GT lỗi lần trước
             # luôn được thử lại để sửa tệp trên đĩa có hiệu lực ngay.
             return current
         # Cùng ảnh và tiền xử lý: dùng mảng đã có trong phiên, tránh băm và đọc cache lần nữa.
-        loaded = current.loaded
         prepared = current.prepared
     else:
-        loaded = current.loaded if same_source else _load(data, name)
-        prepared = _prepare(data, name, max_side, gray_method, median_size, _loaded=loaded)
+        prepared = _prepare(digest, name, max_side, gray_method, median_size, _loaded=loaded)
     gt, warning = None, None
     if gt_path is not None:
         try:
@@ -139,7 +158,7 @@ def build_context(data: bytes, name: str, max_side: int, gray_method: str, sampl
             warning = f"Không dùng được mask tham chiếu của ảnh mẫu. {reason} Vẫn có thể phân đoạn và tải kết quả."
     return InputContext(loaded=loaded, prepared=prepared, signature=signature, sample=sample,
                         ground_truth=gt, ground_truth_warning=warning, ground_truth_path=gt_path,
-                        ground_truth_stamp=gt_stamp)
+                        ground_truth_stamp=gt_stamp, source_stamp=source_stamp)
 
 
 def set_context(ctx: InputContext | None, error: str | None = None) -> None:

@@ -10,6 +10,7 @@ Module này KHÔNG phụ thuộc giao diện và KHÔNG dùng sklearn/OpenCV.
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 from functools import wraps
@@ -39,7 +40,7 @@ def _checked_arithmetic(function):
         try:
             with np.errstate(over="raise", invalid="raise", divide="raise"):
                 return function(*args, **kwargs)
-        except FloatingPointError as exc:
+        except (FloatingPointError, OverflowError) as exc:
             raise ValueError(NUMERIC_RANGE_ERROR) from exc
     return checked
 
@@ -49,6 +50,16 @@ def _weighted_sse(weights: np.ndarray, squared_distances: np.ndarray) -> float:
     if not np.isfinite(value):
         raise ValueError(NUMERIC_RANGE_ERROR)
     return value
+
+
+def _as_float64(values: np.ndarray) -> np.ndarray:
+    converted = values.astype(np.float64, copy=False)
+    if values.dtype.kind in "iu" and values.dtype.itemsize >= 8:
+        # So sánh lại ở kiểu nguyên để hai giá trị sát nhau trên 2**53 không bị gộp.
+        with np.errstate(invalid="ignore"):
+            if not np.array_equal(converted.astype(values.dtype), values):
+                raise ValueError("Có số nguyên không thể biểu diễn chính xác bằng float64.")
+    return converted
 
 
 @dataclass
@@ -146,7 +157,7 @@ def assign_labels(
         raise ValueError("Dữ liệu và tâm phải là các ma trận không rỗng, có cùng số chiều đặc trưng.")
     if data.dtype.kind not in "buif" or centers.dtype.kind not in "buif":
         raise ValueError("Dữ liệu và tâm phải chứa số thực hữu hạn.")
-    data, centers = data.astype(np.float64, copy=False), centers.astype(np.float64, copy=False)
+    data, centers = _as_float64(data), _as_float64(centers)
     if not np.all(np.isfinite(data)) or not np.all(np.isfinite(centers)):
         raise ValueError("Dữ liệu và tâm phải chứa số thực hữu hạn.")
     labels, min_sq = _assign_labels(data, centers, chunk_size)
@@ -247,9 +258,18 @@ def _weighted_means(x: np.ndarray, labels: np.ndarray, w: np.ndarray, k: int) ->
     counts = np.bincount(indices, weights=w, minlength=k)
     means = np.empty((k, x.shape[1]), dtype=np.float64)
     weighted = np.empty_like(w)
+    order = None
     for d in range(x.shape[1]):
         np.multiply(w, x[:, d], out=weighted)
-        sums = np.bincount(indices, weights=weighted, minlength=k)
+        if weighted.min() < 0 < weighted.max():
+            # Khi có số hạng trái dấu, dùng tổng bù để không mất phần nhỏ do triệt tiêu.
+            if order is None:
+                order = np.argsort(indices, kind="stable")
+                bounds = np.searchsorted(indices[order], np.arange(k + 1))
+            grouped = weighted[order]
+            sums = np.array([math.fsum(grouped[a:b]) for a, b in zip(bounds[:-1], bounds[1:])])
+        else:
+            sums = np.bincount(indices, weights=weighted, minlength=k)
         if not np.all(np.isfinite(sums)):
             raise ValueError(NUMERIC_RANGE_ERROR)
         with np.errstate(invalid="ignore", divide="ignore"):
@@ -333,7 +353,7 @@ def _kmeans(data: np.ndarray, k: int, max_iter: int, tol: float, seed: int | Non
     x = np.asarray(data)
     if x.dtype.kind not in "buif":
         raise ValueError("Dữ liệu phải chứa số thực hữu hạn.")
-    x = x.astype(np.float64, copy=False)
+    x = _as_float64(x)
     if x.ndim == 1:
         x = x[:, None]
     if x.ndim != 2 or x.shape[0] == 0 or x.shape[1] == 0:
@@ -346,7 +366,7 @@ def _kmeans(data: np.ndarray, k: int, max_iter: int, tol: float, seed: int | Non
         w = np.asarray(weights)
         if w.dtype.kind not in "buif":
             raise ValueError("Trọng số phải là mảng (N,) các số dương hữu hạn.")
-        w = w.astype(np.float64, copy=False)
+        w = _as_float64(w)
         if w.shape != (x.shape[0],) or not np.all(np.isfinite(w)) or np.any(w <= 0):
             raise ValueError("Trọng số phải là mảng (N,) các số dương hữu hạn.")
     total_weight = float(w.sum())

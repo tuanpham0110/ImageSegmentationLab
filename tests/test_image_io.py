@@ -590,6 +590,16 @@ def test_low_bit_gray_key_matching_no_pixel_keeps_mask(bit_depth):
     np.testing.assert_array_equal(load_image_bytes(data, "in.png").array, [[0, 255]])
 
 
+@pytest.mark.parametrize("bit_depth", [2, 4])
+def test_low_bit_logical_mask_keeps_native_foreground(bit_depth):
+    data = _png_low_bit_gray(bit_depth, [0, 1], key=None)
+    for strict in (True, False):
+        np.testing.assert_array_equal(load_mask_bytes(data, strict=strict), [[0, 255]])
+    np.testing.assert_array_equal(load_image_bytes(data).array, [[0, 255 // (2**bit_depth - 1)]])
+    with pytest.raises(InputError):
+        image_io.load_trimap_bytes(data)
+
+
 @pytest.mark.parametrize("text,expected", [
     ('"0"\n"255"\n', [[0], [255]]),
     ('"0"\n\n255\n', [[0], [255]]),

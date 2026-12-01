@@ -262,7 +262,7 @@ def _load_image_bytes(data: bytes, name: str, *, normalize_high_depth: bool,
             img.load()  # tệp hỏng báo lỗi trước bước kiểm tra byte thấp
             mask16 = (png_depth[1] if not normalize_high_depth and png_depth is not None
                       and png_depth[0] == 16 and png_depth[1] in (2, 4, 6) else None)
-            arr, mode = _decoded_array(img, notes, normalize_high_depth,
+            arr, mode = _decoded_array(img, notes, normalize_high_depth, png_depth=png_depth,
                                        png16_mask=(data, mask16) if mask16 is not None else None,
                                        strict_mask=strict_mask)
     except InputError:
@@ -282,6 +282,7 @@ def _load_image_bytes(data: bytes, name: str, *, normalize_high_depth: bool,
 
 def _decoded_array(img: Image.Image, notes: list[str], normalize_high_depth: bool,
                    png16_mask: tuple[bytes, int] | None = None, *,
+                   png_depth: tuple[int, int] | None = None,
                    strict_mask: ReferenceLabels | None = None) -> tuple[np.ndarray, str]:
     orientation = img.getexif().get(0x0112, 1)  # thẻ EXIF Orientation
     if orientation not in (1, None):
@@ -320,7 +321,8 @@ def _decoded_array(img: Image.Image, notes: list[str], normalize_high_depth: boo
                     scaled[hidden] = 255
                 arr = np.rint(scaled).astype(np.uint8)
             else:
-                arr = np.zeros(raw.shape, np.uint8)
+                # Ảnh phẳng không có dải tương phản để giãn. Giữ độ sáng tuyệt đối 16 bit.
+                arr = np.full(raw.shape, np.rint(np.clip(lo / 257, 0, 255)), dtype=np.uint8)
             notes.append(f"Ảnh {mode} (độ sâu > 8 bit) được chuẩn hoá tuyến tính về [0, 255].")
         elif np.all((raw == 0) | (raw == 1)):
             # Mask nhị phân có thể lưu trực tiếp nhãn 0/1 trong PNG 16 bit.
@@ -341,6 +343,14 @@ def _decoded_array(img: Image.Image, notes: list[str], normalize_high_depth: boo
         arr = np.asarray(img.convert("RGB"))
         if mode not in ("RGB",):
             notes.append(f"Ảnh chế độ {mode} được chuyển sang RGB.")
+
+    if (not normalize_high_depth and png_depth in ((2, 0), (4, 0))
+            and strict_mask in (None, _binary_reference_mask)):
+        # Pillow giãn nhãn xám 1 thành 85 (2 bit) hoặc 17 (4 bit).
+        one = 255 // ((1 << png_depth[0]) - 1)
+        gray = arr[..., 0] if arr.ndim == 3 else arr
+        if np.all((gray == 0) | (gray == one)):
+            arr = (gray != 0).astype(np.uint8) * 255
 
     if strict_mask:
         return strict_mask(arr, 255), mode
