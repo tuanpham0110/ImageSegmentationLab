@@ -3,7 +3,7 @@
 **Chuẩn bị trước buổi bảo vệ**
 
 1. Mở PowerShell tại thư mục dự án, chạy `.\.venv\Scripts\python.exe -m pytest -q` để chắc chắn mọi test PASS.
-2. Chạy `.\.venv\Scripts\python.exe -m streamlit run app.py`, mở sẵn `http://localhost:8501`, phóng to trình duyệt 100%.
+2. Chạy `.\.venv\Scripts\python.exe -m streamlit run app.py --server.address 127.0.0.1`, mở sẵn `http://127.0.0.1:8501`, phóng to trình duyệt 100%.
 3. Mở [bộ slide](SLIDES.pptx). Chuẩn bị một ảnh chụp thật PNG/JPG và CSV mẫu `data/sample_csv/csv_rectangle_32x32.csv`.
 4. Không cần Internet. Nếu cổng 8501 bận: thêm `--server.port 8502`.
 
@@ -27,7 +27,7 @@
 | 3:40–4:00 | Chọn *Thủ công (đối chiếu)*, T = 200, chạy | “Ngưỡng thủ công 200 nằm giữa hình vàng (xám ≈ 187) và nền (≈ 234) nên tách đủ bốn hình, IoU = 1 — nhưng phải tự dò. Otsu tối ưu theo tiêu chí phương sai, không phải theo đối tượng ta muốn.” |
 | 4:00–4:50 | Trang **So sánh thuật toán**, K = 5, bấm *Chạy K-means & Otsu*. Mở **Đối chiếu mask**, sau đó **Đánh giá** | “K-means đạt IoU 1,0000, Otsu 0,7964 trên mẫu này. Bản đồ khác biệt cho thấy Otsu gộp hình tròn vàng vào nền sáng. IoU được tính với ground truth của ảnh mẫu.” |
 | 4:50–5:20 | Trang K-means → tab **Tải xuống**: bấm *Ảnh tách nền RGBA* và *Ma trận nhãn cụm (CSV)*; mở tệp vừa tải | “Tải được PNG phân đoạn, mask, ảnh nền trong suốt, CSV nhãn, thống kê JSON — đúng kết quả đang hiển thị.” |
-| 5:20–6:00 | Thanh bên chọn **Hình tròn có nhiễu**, chạy Otsu và K-means K = 2 | “Ảnh nhiễu: cả hai IoU 0.84 — vì chỉ dùng giá trị pixel, không dùng lân cận. Đây là hạn chế chung; hướng khắc phục là lọc trung vị trước.” |
+| 5:20–6:00 | Thanh bên chọn **Hình tròn có nhiễu**. Vào **Phân ngưỡng Otsu**, chọn **Tự động** rồi bấm *Chạy Otsu*. Vào **K-means**, đặt K = 2 rồi bấm *Chạy K-means*. | “Ảnh nhiễu: cả hai IoU 0.84 — vì chỉ dùng giá trị pixel, không dùng lân cận. Đây là hạn chế chung; hướng khắc phục là lọc trung vị trước.” |
 | 6:00–6:30 | Tải `data/sample_csv/invalid_text.csv`, rồi tải `csv_rectangle_32x32.csv` và chạy lại | “Ứng dụng báo dòng và cột sai. Khi tải CSV hợp lệ, hai thuật toán tiếp tục chạy với ảnh mới.” |
 | 6:30–7:00 | Kết luận | “K-means phân cụm theo màu hoặc mức xám. Otsu tìm ngưỡng toàn cục từ histogram. Bộ Pytest kiểm tra thuật toán, I/O và giao diện. Báo cáo trình bày riêng kết quả 11 mẫu tổng hợp và 24 ảnh test Oxford VGG iSeg.” |
 
